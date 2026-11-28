@@ -2,6 +2,30 @@
   
 Agent of Nezha Monitoring
 
+## 老系统兼容产物（fork 定制）
+
+本 fork 每次发版额外产出三组 Windows 二进制，用补丁版 Go 工具链交叉编译。源码与主产物完全相同，
+使用相同的 gRPC/proto，直接对接最新版 [nezha](https://github.com/jiangchuanso/nezha)，服务端无需改动。
+
+| 产物 | 工具链 | 适用系统 |
+| --- | --- | --- |
+| `nezha-agent_windows_386_win2003.zip` | go-legacy-winxp 1.27.4（PE 5.1） | Server 2003 / 2008 32 位；也可用于更高版本 Windows 32 位 |
+| `nezha-agent_windows_amd64_win2003.zip` | go-legacy-winxp 1.27.4（PE 5.1） | Server 2003 / 2008 64 位；也可用于更高版本 Windows 64 位 |
+| `nezha-agent_windows_amd64_win2012.zip` | XTLS/go-win7 1.27.4（NT 6.1–6.3） | Server 2008 R2 / 2012 / 2012 R2 64 位 |
+| `nezha-agent_windows_amd64.zip` | 官方 Go 1.26 | Server 2016 / 2019 64 位 |
+| `nezha-agent_linux_amd64.zip` | 官方 Go 1.26 | CentOS 8 x86-64（CGO_ENABLED=0，静态链接） |
+| `nezha-agent_linux_arm64.zip` | 官方 Go 1.26 | CentOS 8 aarch64（CGO_ENABLED=0，静态链接） |
+
+选择原则：优先使用官方 Go 产物；仅在官方产物无法启动时改用补丁版产物。
+补丁版产物使用社区维护的 Go 工具链，已在 XP/Server 2003/Win7 等环境做过冒烟，但仍需在目标机器实测，
+尤其是 Server 2003 64 位与启用 TLS 的连接场景。
+
+背景：官方 Go 1.11 起要求 Windows 7+，Go 1.21 起要求 Server 2016+；而当前 agent 源码需要
+Go 1.20+ 的语言特性与依赖，因此单份官方 Go 产物无法覆盖 Server 2003/2008/2012。
+
+注意：补丁版产物编译时注入 `-X main.noSelfUpdate=true`，不会自更新为官方 Go 产物而导致系统不兼容；
+升级时请手动下载对应的 `-win2003` / `-win2012` 产物。
+
 ## Contributors
 
 <!--GAMFC_DELIMITER--><a href="https://github.com/naiba" title="naiba"><img src="https://avatars.githubusercontent.com/u/29243953?v=4" width="50;" alt="naiba"/></a>
