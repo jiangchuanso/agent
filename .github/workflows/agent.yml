@@ -210,11 +210,18 @@ jobs:
             assets/*/*.zip
           generate_release_notes: true
 
+      # fork 上这两个同步工作流可能只有文件、尚未被 Actions 注册（API 404）。
+      # 同步不影响 Release 资产本身；缺注册时显式 warning 并跳过，避免发版 job 变红。
       - name: Trigger sync
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          GH_DEBUG: api
         run: |
-          gh workflow run sync-release.yml
-          gh workflow run sync-release-atomgit.yml
+          set -euo pipefail
+          for workflow in sync-release.yml sync-release-atomgit.yml; do
+            if gh workflow view "$workflow" --repo "$GH_REPO" >/dev/null 2>&1; then
+              gh workflow run "$workflow" --repo "$GH_REPO"
+            else
+              echo "::warning::$workflow is not registered on the default branch of $GH_REPO; skipping release sync"
+            fi
+          done
