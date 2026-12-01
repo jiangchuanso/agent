@@ -174,7 +174,11 @@ jobs:
             version="nezha-agent"
           fi
           mkdir -p dist
-          go build -trimpath \
+          build_tags=()
+          if [ "${{ matrix.min_os }}" = "win2003" ]; then
+            build_tags=(-tags legacywinxp)
+          fi
+          go build -trimpath "${build_tags[@]}" \
             -ldflags "-s -w -X github.com/nezhahq/agent/pkg/monitor.Version=${version} -X main.arch=${GOARCH} -X main.updateRepo=${NZ_AGENT_UPDATE_REPO:-} -X main.noSelfUpdate=true" \
             -o dist/nezha-agent.exe ./cmd/agent
           zip -j "dist/nezha-agent_windows_${GOARCH}_${{ matrix.min_os }}.zip" dist/nezha-agent.exe
