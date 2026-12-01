@@ -13,8 +13,11 @@ import (
 func GetHost(config *model.AgentConfig) *model.Host {
 	var result model.Host
 
+	printf("DIAG: GetHost enter")
 	var cpuType string
+	printf("DIAG: GetHost hostInfoProbe start")
 	hostInfo, err := hostInfoProbe()
+	printf("DIAG: GetHost hostInfoProbe done err=%v", err)
 	if err != nil {
 		printf("host.Info error: %v", err)
 	} else {
@@ -34,13 +37,21 @@ func GetHost(config *model.AgentConfig) *model.Host {
 	}
 
 	cpuContext := context.WithValue(context.Background(), cpu.CPUHostKey, cpuType)
+	printf("DIAG: GetHost cpuHostProbe start")
 	result.CPU = tryHost(cpuContext, CPU, cpuHostProbe)
+	printf("DIAG: GetHost cpuHostProbe done")
 	if config != nil && config.GPU {
+		printf("DIAG: GetHost gpuHostProbe start")
 		result.GPU = tryHost(context.Background(), GPU, gpuHostProbe)
+		printf("DIAG: GetHost gpuHostProbe done")
 	}
+	printf("DIAG: GetHost diskHostProbe start")
 	result.DiskTotal = getDiskTotal(config)
+	printf("DIAG: GetHost diskHostProbe done total=%d", result.DiskTotal)
 
+	printf("DIAG: GetHost virtualMemoryProbe start")
 	virtualMemory, err := virtualMemoryProbe()
+	printf("DIAG: GetHost virtualMemoryProbe done err=%v", err)
 	if err != nil {
 		printf("mem.VirtualMemory error: %v", err)
 	} else {
@@ -51,7 +62,9 @@ func GetHost(config *model.AgentConfig) *model.Host {
 	}
 
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		printf("DIAG: GetHost swapMemoryProbe start")
 		swapMemory, err := swapMemoryProbe()
+		printf("DIAG: GetHost swapMemoryProbe done err=%v", err)
 		if err != nil {
 			printf("mem.SwapMemory error: %v", err)
 		} else {
@@ -59,6 +72,7 @@ func GetHost(config *model.AgentConfig) *model.Host {
 		}
 	}
 
+	printf("DIAG: GetHost return")
 	result.Version = Version
 	return &result
 }
