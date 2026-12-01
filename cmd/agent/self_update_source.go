@@ -12,8 +12,8 @@ import (
 //	-X main.updateRepo=owner/nezha-agent
 //
 // (.goreleaser.yml fills it from NZ_AGENT_UPDATE_REPO). When it is empty the
-// upstream behavior is kept: nezhahq/agent on GitHub, with Gitee/AtomGit
-// mirrors for users in mainland China or when explicitly configured.
+// upstream behavior is kept: nezhahq/agent on GitHub, with the AtomGit mirror
+// for users in mainland China or when explicitly configured.
 var updateRepo string
 
 // noSelfUpdate is set to "true" by the legacy-OS release jobs. Those binaries
@@ -23,7 +23,6 @@ var noSelfUpdate string
 
 const (
 	upstreamUpdateRepo = "nezhahq/agent"
-	giteeUpdateRepo    = "naibahq/agent"
 	atomGitUpdateRepo  = "naiba/nezha-agent"
 )
 
@@ -31,7 +30,6 @@ type updateSourceKind int
 
 const (
 	updateSourceGitHub updateSourceKind = iota
-	updateSourceGitee
 	updateSourceAtomGit
 )
 
@@ -43,26 +41,20 @@ type updateSource struct {
 // selectUpdateSource decides where doSelfUpdate looks for new releases.
 //
 // A custom repository injected at build time only exists on GitHub, so it
-// always wins and the Gitee/AtomGit mirrors (which carry upstream releases)
-// are skipped. Without it the upstream selection order is preserved.
-// preferGitee is only called for the random mirror pick in mainland China.
-func selectUpdateSource(customRepo string, config updateConfigTuple, countryCode string, preferGitee func() bool) updateSource {
+// always wins and the AtomGit mirror (which carries upstream releases) is
+// skipped. Without it the upstream selection order is preserved.
+//
+// The Gitee mirror is retired and no longer receives releases. Agents whose
+// config still sets use_gitee_to_upgrade are sent to AtomGit, so they keep
+// updating from a mirror reachable in mainland China.
+func selectUpdateSource(customRepo string, config updateConfigTuple, countryCode string) updateSource {
 	if repo := strings.TrimSpace(customRepo); repo != "" {
 		return updateSource{kind: updateSourceGitHub, repo: repo}
 	}
-	switch {
-	case config.useGiteeToUpgrade:
-		return updateSource{kind: updateSourceGitee, repo: giteeUpdateRepo}
-	case config.useAtomGitToUpgrade:
+	if config.useAtomGitToUpgrade || config.useGiteeToUpgrade || countryCode == "cn" {
 		return updateSource{kind: updateSourceAtomGit, repo: atomGitUpdateRepo}
-	case countryCode == "cn":
-		if preferGitee() {
-			return updateSource{kind: updateSourceGitee, repo: giteeUpdateRepo}
-		}
-		return updateSource{kind: updateSourceAtomGit, repo: atomGitUpdateRepo}
-	default:
-		return updateSource{kind: updateSourceGitHub, repo: upstreamUpdateRepo}
 	}
+	return updateSource{kind: updateSourceGitHub, repo: upstreamUpdateRepo}
 }
 
 // effectiveUpdateRepo describes the self-update source compiled into this
@@ -73,7 +65,7 @@ func effectiveUpdateRepo() string {
 	if repo := strings.TrimSpace(updateRepo); repo != "" {
 		return repo
 	}
-	return upstreamUpdateRepo + " (default; Gitee/AtomGit mirrors may be used)"
+	return upstreamUpdateRepo + " (default; AtomGit mirror may be used)"
 }
 
 // printUpdateRepo backs the hidden, offline "update-repo" command.
