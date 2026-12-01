@@ -240,6 +240,7 @@ func main() {
 }
 
 func run() {
+	printf("DIAG: run() entered")
 	startupConfig := startupConfigViewFrom(loadRuntimeConfig())
 	// 定时检查更新
 	if _, err := semver.Parse(version); err == nil && !startupConfig.disableAutoUpdate {
@@ -284,6 +285,7 @@ func run() {
 		}
 		client = pb.NewNezhaServiceClient(conn)
 		printf("Connection to %s established", connectionConfig.Server)
+		printf("DIAG: connection created, session init")
 		session := newConnectionSession(context.Background())
 		reconnectSession := func(cause error) {
 			graceContext, cancelGrace := context.WithTimeout(context.Background(), 10*time.Second)
@@ -292,10 +294,13 @@ func run() {
 		}
 
 		config := loadRuntimeConfig()
+		printf("DIAG: GetHost start gpu=%v temp=%v", config.GPU, config.Temperature)
 		// 主机信息要在开始计时之前采集好：其中的 GPU 型号要运行厂商工具，慢的机器上
 		// 要好几秒，算进 RPC 的 10 秒期限里会让第一次上报必然超时并重连。
 		hostInfo := monitor.GetHost(config).PB()
+		printf("DIAG: GetHost done")
 		timeOutCtx, cancel := context.WithTimeout(session.streamContext, 10*time.Second)
+		printf("DIAG: ReportSystemInfo2 start")
 		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, hostInfo)
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
@@ -304,29 +309,35 @@ func run() {
 			continue
 		}
 		cancel()
+		printf("DIAG: ReportSystemInfo2 ok")
 
 		geoipReported = geoipReported && prevDashboardBootTime > 0 && dashboardBootTimeReceipt.GetData() == prevDashboardBootTime
 		prevDashboardBootTime = dashboardBootTimeReceipt.GetData()
 		initialized = true
 
 		// 执行 Task
+		printf("DIAG: RequestTask start")
 		tasks, err := client.RequestTask(session.requestTaskContext)
 		if err != nil {
 			printf("请求任务失败: %v", err)
 			reconnectSession(err)
 			continue
 		}
+		printf("DIAG: RequestTask ok")
 		requestSession := session.bindRequestTask(tasks)
 		session.startDaemon(func() { receiveTasksDaemon(requestSession, session) })
 
+		printf("DIAG: openReportState start")
 		reportSession, err := openReportState(session, client)
 		if err != nil {
 			printf("上报状态信息失败: %v", err)
 			reconnectSession(err)
 			continue
 		}
+		printf("DIAG: openReportState ok")
 		session.startDaemon(func() { reportStateDaemon(reportSession, session.signalExit) })
 
+		printf("DIAG: entering session wait")
 		shutdownCause := error(context.Canceled)
 		select {
 		case <-reloadSigChan:
@@ -339,6 +350,7 @@ func run() {
 			shutdownCause = context.Cause(session.exitContext)
 		}
 
+		printf("DIAG: session ended cause=%v", shutdownCause)
 		reconnectSession(shutdownCause)
 	}
 }
