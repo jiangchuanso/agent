@@ -1,0 +1,265 @@
+# Fork-only artifact matrix. agent.yml is merged from upstream frequently, so
+# the legacy/EL8 builds live here to keep those merges conflict-free.
+name: Build legacy Windows and CentOS 8 agent artifacts
+
+on:
+  # The main release workflow creates the release; attach to it once it is done.
+  workflow_run:
+    workflows: ["Build + Release"]
+    types: [completed]
+  # Keep direct validation for changes to this matrix.
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-legacy-windows:
+    name: Legacy Windows (${{ matrix.label }})
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      RELEASE_TAG: ${{ github.event.workflow_run.head_branch || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # PE 5.1: Windows Server 2003 / 2008 (32-bit and 64-bit).
+          - label: win2003-386
+            toolchain: go-legacy-winxp
+            toolchain_tag: v1.27.4
+            toolchain_asset: go-legacy-winxp-1.27.4.linux_amd64.tar.gz
+            goarch: "386"
+            min_os: win2003
+          - label: win2003-amd64
+            toolchain: go-legacy-winxp
+            toolchain_tag: v1.27.4
+            toolchain_asset: go-legacy-winxp-1.27.4.linux_amd64.tar.gz
+            goarch: amd64
+            min_os: win2003
+          # PE 6.0: Windows Server 2008 R2 / 2012 / 2012 R2.
+          - label: win2012-amd64
+            toolchain: go-win7
+            toolchain_tag: patched-1.27.4
+            toolchain_asset: go-for-win7-linux-amd64.zip
+            goarch: amd64
+            min_os: win2012
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      # Patched Go only relaxes the PE/OS version check; it still runs on the
+      # Linux runner. legacywinxp replaces gopsutil probes that call Win7+ APIs.
+      - name: Install patched Go toolchain
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/legacy-go"
+          mkdir -p "$root"
+          if [ "${{ matrix.toolchain }}" = "go-legacy-winxp" ]; then
+            url="https://github.com/Quad4-Software/go-legacy-winxp/releases/download/${{ matrix.toolchain_tag }}/${{ matrix.toolchain_asset }}"
+            curl -fsSL --retry 3 "$url" -o "$root/toolchain.tar.gz"
+            tar -xzf "$root/toolchain.tar.gz" -C "$root"
+          else
+            url="https://github.com/XTLS/go-win7/releases/download/${{ matrix.toolchain_tag }}/${{ matrix.toolchain_asset }}"
+            curl -fsSL --retry 3 "$url" -o "$root/toolchain.zip"
+            unzip -q "$root/toolchain.zip" -d "$root"
+          fi
+          go_bin="$(find "$root" -type f -path '*/bin/go' -perm -u+x | head -n 1)"
+          if [ -z "$go_bin" ]; then
+            echo "patched Go toolchain not found" >&2
+            exit 1
+          fi
+          goroot="$(cd "$(dirname "$go_bin")/.." && pwd)"
+          echo "GOROOT=$goroot" >> "$GITHUB_ENV"
+          echo "$goroot/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain version
+        run: go version
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          version="nezha-agent"
+          if [[ "${RELEASE_TAG}" == v* ]]; then
+            version="${RELEASE_TAG#v}"
+          fi
+          mkdir -p dist
+          build_tags=()
+          if [ "${{ matrix.min_os }}" = "win2003" ]; then
+            build_tags=(-tags legacywinxp)
+          fi
+          ldflags="-X github.com/nezhahq/agent/pkg/monitor.Version=${version} -X main.arch=${GOARCH} -X main.updateRepo=${NZ_AGENT_UPDATE_REPO:-} -X main.noSelfUpdate=true"
+          # Unstripped copy is only for the symbol check below; the build cache
+          # makes producing the stripped artifact afterwards inexpensive.
+          go build -trimpath "${build_tags[@]}" -ldflags "$ldflags" \
+            -o "$RUNNER_TEMP/nezha-agent-symbols.exe" ./cmd/agent
+          go build -trimpath "${build_tags[@]}" -ldflags "-s -w $ldflags" \
+            -o dist/nezha-agent.exe ./cmd/agent
+          zip -j "dist/nezha-agent_windows_${GOARCH}_${{ matrix.min_os }}.zip" dist/nezha-agent.exe
+
+      # Regression guard: upgrading gopsutil or adding a new probe must not
+      # silently reintroduce Win7+ APIs into the Server 2003/2008 binary.
+      - name: Verify legacy probe symbols
+        if: matrix.min_os == 'win2003'
+        run: |
+          set -euo pipefail
+          symbols="$(go tool nm "$RUNNER_TEMP/nezha-agent-symbols.exe" 2>/dev/null)"
+          for sym in \
+            'github.com/shirou/gopsutil/v4/cpu.InfoWithContext' \
+            'github.com/shirou/gopsutil/v4/cpu.getSystemLogicalProcessorInformationEx' \
+            'github.com/shirou/gopsutil/v4/load.AvgWithContext'; do
+            if grep -Fq "$sym" <<< "$symbols"; then
+              echo "legacy binary still links $sym" >&2
+              exit 1
+            fi
+          done
+          for sym in \
+            'github.com/nezhahq/agent/pkg/monitor.legacySwapMemory' \
+            'github.com/nezhahq/agent/pkg/monitor/cpu.legacyProcessorName'; do
+            if ! grep -Fq "$sym" <<< "$symbols"; then
+              echo "legacy fallback missing: $sym" >&2
+              exit 1
+            fi
+          done
+          echo "legacy probe symbols OK"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nezha-agent_windows_${{ matrix.goarch }}_${{ matrix.min_os }}
+          path: ./dist/nezha-agent_windows_${{ matrix.goarch }}_${{ matrix.min_os }}.zip
+
+  build-el8:
+    name: CentOS 8 (${{ matrix.arch }})
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.workflow_run.head_branch || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.0"
+
+      - name: Build static agent
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version="nezha-agent"
+          if [[ "${RELEASE_TAG}" == v* ]]; then
+            version="${RELEASE_TAG#v}"
+          fi
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/nezhahq/agent/pkg/monitor.Version=${version} -X main.arch=${GOARCH} -X main.updateRepo=${NZ_AGENT_UPDATE_REPO:-}" \
+            -o dist/nezha-agent ./cmd/agent
+
+      # CentOS 8 ships glibc 2.28. A static Go binary has no GLIBC dependency
+      # at all; fail loudly if a future change breaks that.
+      - name: Verify CentOS 8 compatibility
+        run: |
+          set -euo pipefail
+          file dist/nezha-agent
+          if readelf -d dist/nezha-agent 2>/dev/null | grep -q NEEDED; then
+            echo "EL8 agent must be statically linked" >&2
+            exit 1
+          fi
+          max="$(objdump -T dist/nezha-agent 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sort -V | tail -n 1 || true)"
+          echo "highest GLIBC symbol: ${max:-none}"
+          if [ -n "$max" ]; then
+            version="${max#GLIBC_}"
+            if [ "$(printf '%s\n2.28\n' "$version" | sort -V | head -n 1)" != "$version" ]; then
+              echo "EL8 agent requires $max, newer than glibc 2.28" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Archive
+        run: |
+          set -euo pipefail
+          tar -czf "dist/nezha-agent_linux_${{ matrix.arch }}_el8.tar.gz" \
+            -C dist nezha-agent
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nezha-agent_linux_${{ matrix.arch }}_el8
+          path: ./dist/nezha-agent_linux_${{ matrix.arch }}_el8.tar.gz
+
+  attach-assets:
+    name: Attach extra assets to release
+    needs: [build-legacy-windows, build-el8]
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          count=0
+          for asset in assets/*/*.zip assets/*/*.tar.gz; do
+            [ -f "$asset" ] || continue
+            gh release upload "$TAG" "$asset" --clobber --repo "$GH_REPO"
+            count=$((count + 1))
+          done
+          echo "attached $count extra assets to $TAG"
+
+      # The main release job writes checksums before these assets exist, so
+      # regenerate it from the complete asset list on the release.
+      - name: Refresh checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          mkdir -p all-assets
+          gh release download "$TAG" --repo "$GH_REPO" --dir all-assets \
+            --pattern '*.zip' --pattern '*.tar.gz'
+          cd all-assets
+          sha256sum *.zip *.tar.gz | awk -F" |/" '{print $1, $NF}' > ../checksums.txt
+          cd ..
+          gh release upload "$TAG" checksums.txt --clobber --repo "$GH_REPO"

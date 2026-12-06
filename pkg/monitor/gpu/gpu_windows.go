@@ -125,6 +125,11 @@ type win32PerformanceCounter struct {
 }
 
 func newWin32PerformanceCounter(postName, counterName string) (*win32PerformanceCounter, error) {
+	// Server 2003/2008 的 pdh.dll 没有 PdhAddEnglishCounterW。LazyProc.Call 在
+	// 导出缺失时会直接 panic，这里先解析并把它变成普通错误。
+	if err := pdhAddEnglishCounterW.Find(); err != nil {
+		return nil, fmt.Errorf("pdhAddEnglishCounterW unavailable: %w", err)
+	}
 	query, err := createQuery()
 	if err != nil {
 		return nil, err
