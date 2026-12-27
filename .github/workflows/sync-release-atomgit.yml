@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   sync-release-to-atomgit:
+    if: github.repository == 'nezhahq/agent'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # 组织 Secret 迁到 release 环境，环境只允许默认分支和 v* tag 使用：
